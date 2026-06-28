@@ -1,16 +1,24 @@
 """
 Pydantic models for Hunyuan3D API server.
 """
-from typing import Optional, Literal
-from pydantic import BaseModel, Field
+from typing import Optional
+from pydantic import BaseModel, Field, model_validator
 
 
 class GenerationRequest(BaseModel):
     """Request model for 3D generation API"""
-    image: str = Field(
-        ..., 
+    image: Optional[str] = Field(
+        None,
         description="Base64 encoded input image for 3D generation",
         example="iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP8z4AATAxEcQAz0QEHOoQ+uAAAAABJRU5ErkJggg=="
+    )
+    prompt: Optional[str] = Field(
+        None,
+        description="Text prompt for text-to-3D. Requires the server to be started with --enable_t23d and the text-to-image dependency installed."
+    )
+    caption: Optional[str] = Field(
+        None,
+        description="Alias for prompt."
     )
     remove_background: bool = Field(
         True,
@@ -56,6 +64,12 @@ class GenerationRequest(BaseModel):
         ge=1000,
         le=100000
     )
+
+    @model_validator(mode="after")
+    def validate_inputs(self):
+        if not self.image and not self.prompt and not self.caption:
+            raise ValueError("Either image or prompt/caption must be provided.")
+        return self
 
 
 class GenerationResponse(BaseModel):

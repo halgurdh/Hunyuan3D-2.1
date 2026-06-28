@@ -30,7 +30,7 @@ import torch
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, Response
 
 # Import from root-level modules
 from api_models import GenerationRequest, GenerationResponse, StatusResponse, HealthResponse
@@ -70,13 +70,85 @@ app.add_middleware(
 )
 
 
+@app.get("/", tags=["status"])
+async def root():
+    """
+    Basic root endpoint for browser visits and service discovery.
+    """
+    return JSONResponse(
+        {
+            "message": "Hunyuan3D API server is running.",
+            "docs": "/docs",
+            "health": "/health",
+        },
+        status_code=200,
+    )
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon():
+    """
+    Return an empty favicon response to avoid browser 404 noise.
+    """
+    return Response(status_code=204)
+
+
+@app.get("/info", tags=["status"])
+@app.get("/gradio_api/info", tags=["status"], include_in_schema=False)
+async def info():
+    """
+    Lightweight metadata endpoint for clients probing for service info.
+    """
+    return JSONResponse(
+        {
+            "name": API_TITLE,
+            "version": API_VERSION,
+            "description": API_DESCRIPTION.strip(),
+            "endpoints": {
+                "docs": "/docs",
+                "health": "/health",
+                "generate": "/generate",
+                "send": "/send",
+                "status": "/status/{uid}",
+            },
+        },
+        status_code=200,
+    )
+
+
+@app.get("/config", tags=["status"])
+async def config():
+    """
+    Minimal config endpoint for browser-based clients that probe for it.
+    """
+    return JSONResponse(
+        {
+            "api_title": API_TITLE,
+            "api_version": API_VERSION,
+            "docs_url": "/docs",
+            "openapi_url": "/openapi.json",
+            "supports_async": True,
+        },
+        status_code=200,
+    )
+
+
+@app.get("/gradio_api/openapi.json", include_in_schema=False)
+async def gradio_openapi():
+    """
+    Alias OpenAPI metadata for clients expecting a Gradio-style path.
+    """
+    return JSONResponse(app.openapi(), status_code=200)
+
+
 @app.post("/generate", tags=["generation"])
 async def generate_3d_model(request: GenerationRequest):
     """
     Generate a 3D model from an input image.
     
     This endpoint takes an image and generates a 3D model with optional textures.
-    The generation process includes background removal, mesh generation, and optional texture mapping.
+    The generation process includes optional text-to-image, background removal,
+    mesh generation, and optional texture mapping.
     
     Returns:
         FileResponse: The generated 3D model file (GLB or OBJ format)
@@ -205,7 +277,7 @@ if __name__ == "__main__":
     parser.add_argument(
         '--enable_t23d',
         action='store_true',
-        help='Compatibility flag accepted by gradio_app.py; ignored by api_server.py.',
+        help='Enable prompt/caption requests by loading the optional text-to-image worker.',
     )
     parser.add_argument('--compile', action='store_true')
     parser.add_argument('--low_vram_mode', action='store_true')
@@ -230,6 +302,7 @@ if __name__ == "__main__":
         save_dir=SAVE_DIR,
         mc_algo=args.mc_algo,
         enable_flashvdm=args.enable_flashvdm,
+        enable_t23d=args.enable_t23d,
         compile=args.compile
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")

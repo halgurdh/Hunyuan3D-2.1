@@ -5,6 +5,7 @@ import os
 import time
 import uuid
 import base64
+import importlib
 import trimesh
 from io import BytesIO
 from PIL import Image
@@ -49,6 +50,8 @@ def load_image_from_base64(image):
     Returns:
         PIL.Image: Loaded image
     """
+    if image.startswith("data:") and "," in image:
+        image = image.split(",", 1)[1]
     return Image.open(BytesIO(base64.b64decode(image)))
 
 
@@ -67,6 +70,7 @@ class ModelWorker:
                  save_dir='gradio_cache',
                  mc_algo='mc',
                  enable_flashvdm=False,
+                 enable_t23d=False,
                  compile=False):
         """
         Initialize the model worker.
@@ -88,7 +92,9 @@ class ModelWorker:
         self.save_dir = save_dir
         self.mc_algo = mc_algo
         self.enable_flashvdm = enable_flashvdm
+        self.enable_t23d = enable_t23d
         self.compile = compile
+        self.t2i_worker = None
         
         logger.info(f"Loading the model {model_path} on worker {self.worker_id} ...")
 
@@ -102,6 +108,7 @@ class ModelWorker:
             self.pipeline.enable_flashvdm(mc_algo=mc_algo)
         if self.compile:
             self.pipeline.compile()
+        self._load_t2i_worker()
             
         # Initialize texture generation pipeline (matching demo.py)
         max_num_view = 6  # can be 6 to 9
@@ -111,9 +118,51 @@ class ModelWorker:
         conf.multiview_cfg_path = "hy3dpaint/cfgs/hunyuan-paint-pbr.yaml"
         conf.custom_pipeline = "hy3dpaint/hunyuanpaintpbr"
         self.paint_pipeline = Hunyuan3DPaintPipeline(conf)
-        # clean cache in save_dir
-        for file in os.listdir(self.save_dir):
-            os.remove(os.path.join(self.save_dir, file))
+        self._clean_save_dir()
+
+    def _load_t2i_worker(self):
+        if not self.enable_t23d:
+            return
+
+        try:
+            try:
+                text2image_module = importlib.import_module("hy3dgen.text2image")
+                pipeline_cls = text2image_module.HunyuanDiTPipeline
+                logger.info("Loading text-to-image worker from hy3dgen.text2image.")
+            except ModuleNotFoundError:
+                diffusers_module = importlib.import_module("diffusers")
+                pipeline_cls = diffusers_module.HunyuanDiTPipeline
+                logger.info("Loading text-to-image worker from diffusers.HunyuanDiTPipeline.")
+
+            self.t2i_worker = pipeline_cls(
+                'Tencent-Hunyuan/HunyuanDiT-v1.1-Diffusers-Distilled'
+            )
+            logger.info("Text-to-image worker loaded.")
+        except Exception as e:
+            logger.warning(f"Text-to-image worker unavailable: {e}")
+            self.t2i_worker = None
+
+    def _clean_save_dir(self):
+        """
+        Remove stale generated artifacts without touching active logs or locked files.
+        """
+        os.makedirs(self.save_dir, exist_ok=True)
+
+        for entry in os.scandir(self.save_dir):
+            path = entry.path
+
+            if not entry.is_file():
+                continue
+
+            if entry.name.lower().endswith(".log"):
+                continue
+
+            try:
+                os.remove(path)
+            except PermissionError:
+                logger.warning(f"Skipping locked cache file during startup: {path}")
+            except OSError as e:
+                logger.warning(f"Skipping cache cleanup for {path}: {e}")
             
     def get_queue_length(self):
         """
@@ -154,17 +203,28 @@ class ModelWorker:
         """
         start_time = time.time()
         logger.info(f"Generating 3D model for uid: {uid}")
-        # Handle input image
-        if 'image' in params:
-            image = params["image"]
-            image = load_image_from_base64(image)
-        else:
-            raise ValueError("No input image provided")
+        # Handle input image or text prompt
+        image_data = params.get("image")
+        prompt = params.get("prompt") or params.get("caption")
 
-        # Convert to RGBA and remove background if needed
-        image = image.convert("RGBA")
-        if image.mode == "RGB":
-            image = self.rembg(image)
+        if image_data:
+            image = image_data
+            image = load_image_from_base64(image)
+        elif prompt:
+            if self.t2i_worker is None:
+                raise ValueError(
+                    "Text-to-3D requested but text-to-image is unavailable. "
+                    "Start the server with --enable_t23d and install the hy3dgen text2image dependency."
+                )
+            image = self.t2i_worker(prompt)
+        else:
+            raise ValueError("No input image or prompt provided")
+
+        remove_background = params.get("remove_background", True)
+        if remove_background or image.mode == "RGB":
+            image = self.rembg(image.convert("RGB"))
+        else:
+            image = image.convert("RGBA")
 
         # Generate mesh 
         try:
