@@ -14,8 +14,10 @@ import torch
 
 # Apply torchvision compatibility fix before other imports
 import sys
-sys.path.insert(0, './hy3dshape')
-sys.path.insert(0, './hy3dpaint')
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(ROOT_DIR, 'hy3dshape'))
+sys.path.insert(0, os.path.join(ROOT_DIR, 'hy3dpaint'))
+sys.path.insert(0, os.path.join(ROOT_DIR, 'hy3dpaint', 'custom_rasterizer'))
 
 try:
     from torchvision_fix import apply_fix
@@ -54,6 +56,25 @@ def load_image_from_base64(image):
     if image.startswith("data:") and "," in image:
         image = image.split(",", 1)[1]
     return Image.open(BytesIO(base64.b64decode(image)))
+
+
+def normalize_generated_image(image_output):
+    """
+    Normalize text-to-image outputs to a single PIL image.
+    """
+    if isinstance(image_output, Image.Image):
+        return image_output
+
+    images = getattr(image_output, "images", None)
+    if images:
+        return images[0]
+
+    if isinstance(image_output, (list, tuple)) and image_output:
+        first = image_output[0]
+        if isinstance(first, Image.Image):
+            return first
+
+    raise ValueError(f"Unsupported text-to-image output type: {type(image_output).__name__}")
 
 
 def _extract_generation_uid(filename: str):
@@ -284,7 +305,7 @@ class ModelWorker:
                     "Start the server with --enable_t23d and ensure the HunyuanDiT text-to-image pipeline can load."
                     f"{details}"
                 )
-            image = self.t2i_worker(prompt)
+            image = normalize_generated_image(self.t2i_worker(prompt))
         else:
             raise ValueError("No input image or prompt provided")
 

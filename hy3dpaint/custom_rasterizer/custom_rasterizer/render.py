@@ -12,8 +12,18 @@
 # fine-tuning enabling code and other elements of the foregoing made publicly available
 # by Tencent in accordance with TENCENT HUNYUAN COMMUNITY LICENSE AGREEMENT.
 
-import custom_rasterizer_kernel
+import os
+import sys
 import torch
+
+if os.name == "nt" and hasattr(os, "add_dll_directory"):
+    torch_lib_dir = os.path.join(os.path.dirname(torch.__file__), "lib")
+    conda_bin_dir = os.path.join(sys.prefix, "Library", "bin")
+    for dll_dir in (torch_lib_dir, conda_bin_dir):
+        if os.path.isdir(dll_dir):
+            os.add_dll_directory(dll_dir)
+
+import custom_rasterizer_kernel
 
 
 def rasterize(pos, tri, resolution, clamp_depth=torch.zeros(0), use_depth_prior=0):
