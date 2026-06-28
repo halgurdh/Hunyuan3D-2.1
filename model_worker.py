@@ -6,6 +6,7 @@ import time
 import uuid
 import base64
 import importlib
+from collections import defaultdict
 import trimesh
 from io import BytesIO
 from PIL import Image
@@ -55,6 +56,64 @@ def load_image_from_base64(image):
     return Image.open(BytesIO(base64.b64decode(image)))
 
 
+def _extract_generation_uid(filename: str):
+    prefix, sep, _ = filename.partition("_")
+    if not sep:
+        return None
+
+    try:
+        return str(uuid.UUID(prefix))
+    except ValueError:
+        return None
+
+
+def cleanup_generated_models(save_dir: str, keep_latest: int = 20, protect_uids=None):
+    """
+    Remove old generated model artifacts while preserving logs and recent results.
+    """
+    if keep_latest < 0:
+        return 0
+
+    protect_uids = {str(uid) for uid in (protect_uids or set())}
+    grouped_entries = defaultdict(list)
+
+    for entry in os.scandir(save_dir):
+        if not entry.is_file():
+            continue
+        if entry.name.lower().endswith(".log"):
+            continue
+
+        generation_uid = _extract_generation_uid(entry.name)
+        if generation_uid is None:
+            continue
+
+        grouped_entries[generation_uid].append(entry)
+
+    ordered_groups = sorted(
+        grouped_entries.items(),
+        key=lambda item: max(file.stat().st_mtime for file in item[1]),
+        reverse=True,
+    )
+
+    deleted_files = 0
+    kept_groups = 0
+    for generation_uid, entries in ordered_groups:
+        if generation_uid in protect_uids or kept_groups < keep_latest:
+            kept_groups += 1
+            continue
+
+        for entry in entries:
+            try:
+                os.remove(entry.path)
+                deleted_files += 1
+            except PermissionError:
+                logger.warning(f"Skipping locked model artifact during cleanup: {entry.path}")
+            except OSError as e:
+                logger.warning(f"Skipping model artifact cleanup for {entry.path}: {e}")
+
+    return deleted_files
+
+
 class ModelWorker:
     """
     Worker class for handling 3D model generation tasks.
@@ -71,6 +130,7 @@ class ModelWorker:
                  mc_algo='mc',
                  enable_flashvdm=False,
                  enable_t23d=False,
+                 keep_latest_models=20,
                  compile=False):
         """
         Initialize the model worker.
@@ -93,8 +153,10 @@ class ModelWorker:
         self.mc_algo = mc_algo
         self.enable_flashvdm = enable_flashvdm
         self.enable_t23d = enable_t23d
+        self.keep_latest_models = keep_latest_models
         self.compile = compile
         self.t2i_worker = None
+        self.t2i_error = None
         
         logger.info(f"Loading the model {model_path} on worker {self.worker_id} ...")
 
@@ -134,11 +196,15 @@ class ModelWorker:
                 pipeline_cls = diffusers_module.HunyuanDiTPipeline
                 logger.info("Loading text-to-image worker from diffusers.HunyuanDiTPipeline.")
 
-            self.t2i_worker = pipeline_cls(
-                'Tencent-Hunyuan/HunyuanDiT-v1.1-Diffusers-Distilled'
-            )
+            model_id = 'Tencent-Hunyuan/HunyuanDiT-v1.1-Diffusers-Distilled'
+            if hasattr(pipeline_cls, "from_pretrained"):
+                self.t2i_worker = pipeline_cls.from_pretrained(model_id)
+            else:
+                self.t2i_worker = pipeline_cls(model_id)
+            self.t2i_error = None
             logger.info("Text-to-image worker loaded.")
         except Exception as e:
+            self.t2i_error = str(e).strip() or repr(e)
             logger.warning(f"Text-to-image worker unavailable: {e}")
             self.t2i_worker = None
 
@@ -212,9 +278,11 @@ class ModelWorker:
             image = load_image_from_base64(image)
         elif prompt:
             if self.t2i_worker is None:
+                details = f" Details: {self.t2i_error}" if self.t2i_error else ""
                 raise ValueError(
                     "Text-to-3D requested but text-to-image is unavailable. "
-                    "Start the server with --enable_t23d and install the hy3dgen text2image dependency."
+                    "Start the server with --enable_t23d and ensure the HunyuanDiT text-to-image pipeline can load."
+                    f"{details}"
                 )
             image = self.t2i_worker(prompt)
         else:
@@ -273,6 +341,14 @@ class ModelWorker:
 
         if self.low_vram_mode:
             torch.cuda.empty_cache()
+
+        deleted_files = cleanup_generated_models(
+            self.save_dir,
+            keep_latest=self.keep_latest_models,
+            protect_uids={uid},
+        )
+        if deleted_files:
+            logger.info(f"Cleaned up {deleted_files} old model artifact(s).")
             
         logger.info("---Total generation takes %s seconds ---" % (time.time() - start_time))
         return final_save_path, uid 

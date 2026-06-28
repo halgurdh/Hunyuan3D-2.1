@@ -40,6 +40,7 @@ from constants import (
     API_VERSION, API_CONTACT, API_LICENSE_INFO, API_TAGS_METADATA
 )
 from model_worker import ModelWorker
+from model_worker import cleanup_generated_models
 
 # Global variables
 SAVE_DIR = DEFAULT_SAVE_DIR
@@ -282,12 +283,27 @@ if __name__ == "__main__":
     parser.add_argument('--compile', action='store_true')
     parser.add_argument('--low_vram_mode', action='store_true')
     parser.add_argument('--cache-path', type=str, default='./gradio_cache')
+    parser.add_argument(
+        '--max-models',
+        type=int,
+        default=20,
+        help='Maximum number of generated model sets to keep in the cache directory. Older ones are removed automatically.',
+    )
+    parser.add_argument(
+        '--clean',
+        action='store_true',
+        help='Delete all generated model artifacts in the cache directory before starting the server.',
+    )
     args = parser.parse_args()
     logger.info(f"args: {args}")
 
     # Update SAVE_DIR based on cache-path argument
     SAVE_DIR = args.cache_path
     os.makedirs(SAVE_DIR, exist_ok=True)
+
+    if args.clean:
+        deleted_files = cleanup_generated_models(SAVE_DIR, keep_latest=0)
+        logger.info(f"Deleted {deleted_files} generated model artifact(s) from {SAVE_DIR}.")
     
 
     model_semaphore = asyncio.Semaphore(args.limit_model_concurrency)
@@ -303,6 +319,7 @@ if __name__ == "__main__":
         mc_algo=args.mc_algo,
         enable_flashvdm=args.enable_flashvdm,
         enable_t23d=args.enable_t23d,
+        keep_latest_models=args.max_models,
         compile=args.compile
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
